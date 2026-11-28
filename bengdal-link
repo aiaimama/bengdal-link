@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🔒 벵달 비밀 링크</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, #e0e7ff 0%, #c7d2fe 100%);
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+    padding: 16px;
+  }
+  .card {
+    background: #fff; padding: 40px 32px; border-radius: 24px; width: 100%; max-width: 420px;
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    box-shadow: 0 4px 24px rgba(0,0,0,0.10);
+  }
+  .emoji { font-size: 52px; }
+  h2 { color: #312e81; margin: 0; font-size: 22px; }
+  .sub { color: #6366f1; font-size: 13px; margin: 0 0 6px; text-align: center; }
+  input, textarea {
+    width: 100%; padding: 11px 14px; border-radius: 10px; border: 1.5px solid #c7d2fe;
+    background: #f5f7ff; color: #312e81; font-size: 16px; font-family: inherit;
+  }
+  textarea { resize: vertical; min-height: 90px; }
+  button {
+    width: 100%; padding: 12px 0; border-radius: 10px; border: none; cursor: pointer;
+    background: #6366f1; color: #fff; font-size: 16px; font-weight: bold;
+  }
+  button.sub-btn { background: #e0e7ff; color: #4338ca; }
+  button:disabled { opacity: .6; cursor: default; }
+  .err { color: #e63946; font-size: 13px; margin: 0; min-height: 0; }
+  .hidden { display: none !important; }
+  .view { display: flex; flex-direction: column; gap: 14px; width: 100%; align-items: center; }
+  .toast {
+    position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
+    background: #312e81; color: #fff; padding: 10px 20px; border-radius: 20px; font-size: 14px;
+  }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="emoji">🔒</div>
+  <h2>벵달 비밀 링크</h2>
+
+  <!-- 링크 만들기 화면 -->
+  <div id="createView" class="view hidden">
+    <p class="sub">링크를 넣으면 비밀번호가 걸린 새 링크가 만들어져요</p>
+    <textarea id="origUrl" placeholder="원본 링크를 붙여넣으세요"></textarea>
+    <input id="createPw" type="password" placeholder="🔑 공용 비밀번호">
+    <p class="err" id="createErr"></p>
+    <button id="makeBtn">비밀 링크 만들기</button>
+
+    <div id="resultBox" class="view hidden">
+      <input id="resultLink" readonly>
+      <button id="copyBtn">🔗 링크 복사</button>
+    </div>
+  </div>
+
+  <!-- 입장 화면 -->
+  <div id="openView" class="view hidden">
+    <p class="sub">비밀번호를 입력하면 이동해요</p>
+    <input id="openPw" type="password" placeholder="🔑 비밀번호 입력">
+    <p class="err" id="openErr"></p>
+    <button id="openBtn">입장하기</button>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+
+<script>
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const $ = (id) => document.getElementById(id);
+
+  function toB64Url(bytes) {
+    let s = '';
+    bytes.forEach(b => s += String.fromCharCode(b));
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function fromB64Url(str) {
+    str = str.replace(/-/g, '+').replace(/_/g, '/');
+    while (str.length % 4) str += '=';
+    const bin = atob(str);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function deriveKey(password, salt) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 200000, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+    );
+  }
+
+  async function encryptText(text, password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveKey(password, salt);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(text)));
+    const all = new Uint8Array(salt.length + iv.length + ct.length);
+    all.set(salt, 0); all.set(iv, 16); all.set(ct, 28);
+    return toB64Url(all);
+  }
+
+  async function decryptText(data, password) {
+    const all = fromB64Url(data);
+    const salt = all.slice(0, 16), iv = all.slice(16, 28), ct = all.slice(28);
+    const key = await deriveKey(password, salt);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+    return dec.decode(pt);
+  }
+
+  function showToast(msg) {
+    const t = $('toast');
+    t.textContent = msg; t.classList.remove('hidden');
+    setTimeout(() => t.classList.add('hidden'), 2000);
+  }
+
+  function normalizeUrl(raw) {
+    let u = raw.trim();
+    if (!u) return null;
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+    try {
+      const parsed = new URL(u);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      return parsed.href;
+    } catch (e) { return null; }
+  }
+
+  const data = location.hash.slice(1);
+
+  if (!window.crypto || !crypto.subtle) {
+    document.querySelector('.card').innerHTML =
+      '<div class="emoji">⚠️</div><h2>지원하지 않는 환경이에요</h2><p class="sub">https 주소로 접속했는지 확인해주세요</p>';
+  } else if (data) {
+    // 입장 화면
+    $('openView').classList.remove('hidden');
+    const tryOpen = async () => {
+      const pw = $('openPw').value;
+      if (!pw) return;
+      $('openBtn').disabled = true;
+      try {
+        const url = await decryptText(data, pw);
+        const safe = normalizeUrl(url);
+        if (!safe) throw new Error('bad url');
+        location.replace(safe);
+      } catch (e) {
+        $('openErr').textContent = '비밀번호가 틀렸어요!';
+        $('openBtn').disabled = false;
+      }
+    };
+    $('openBtn').onclick = tryOpen;
+    $('openPw').onkeydown = (e) => { if (e.key === 'Enter') tryOpen(); };
+    $('openPw').oninput = () => { $('openErr').textContent = ''; };
+  } else {
+    // 링크 만들기 화면
+    $('createView').classList.remove('hidden');
+    $('makeBtn').onclick = async () => {
+      $('createErr').textContent = '';
+      const url = normalizeUrl($('origUrl').value);
+      const pw = $('createPw').value;
+      if (!url) { $('createErr').textContent = '올바른 링크를 넣어주세요'; return; }
+      if (!pw) { $('createErr').textContent = '비밀번호를 입력해주세요'; return; }
+      $('makeBtn').disabled = true;
+      try {
+        const token = await encryptText(url, pw);
+        const link = location.origin + location.pathname + '#' + token;
+        $('resultLink').value = link;
+        $('resultBox').classList.remove('hidden');
+      } catch (e) {
+        $('createErr').textContent = '오류가 났어요. 다시 시도해주세요';
+      }
+      $('makeBtn').disabled = false;
+    };
+    $('resultLink').onclick = (e) => e.target.select();
+    $('copyBtn').onclick = () => {
+      navigator.clipboard.writeText($('resultLink').value).then(() => showToast('링크 복사됨! 🔒'));
+    };
+  }
+</script>
+</body>
+</html>
