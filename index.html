@@ -56,6 +56,7 @@
     <div id="resultBox" class="view hidden">
       <input id="resultLink" readonly>
       <button id="copyBtn">🔗 링크 복사</button>
+      <button id="resetBtn" class="sub-btn">➕ 새 링크 만들기</button>
     </div>
   </div>
 
@@ -177,6 +178,13 @@
       $('makeBtn').disabled = false;
     };
     $('resultLink').onclick = (e) => e.target.select();
+    $('resetBtn').onclick = () => {
+      $('origUrl').value = '';
+      $('resultLink').value = '';
+      $('resultBox').classList.add('hidden');
+      $('createErr').textContent = '';
+      $('origUrl').focus();
+    };
     $('copyBtn').onclick = () => {
       navigator.clipboard.writeText($('resultLink').value).then(() => showToast('링크 복사됨! 🔒'));
     };
